@@ -1,0 +1,111 @@
+# 🔐 Arquivos de ambiente e sensíveis
+.env
+.env.local
+.env.production
+.env.staging
+*.key
+*.pem
+*.p12
+*.pfx
+config.json
+secrets.json
+
+# 📁 Diretórios de tokens e sessões
+tokens/
+sessions/
+*.session
+
+# 🗄️ Bancos de dados e cache
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+
+# 📝 Logs e arquivos temporários
+
+
+# 📝 Logs e arquivos temporários
+logs/
+*.log
+*.tmp
+*.temp
+.DS_Store
+Thumbs.db
+
+# 🐍 Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# 🌐 Ambientes virtuais
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+.venv/
+
+# 🧪 Testes e cobertura
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+*.cover
+.hypothesis/
+.tox/
+.nox/
+
+# 🛠️ IDEs e editores
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# 📊 Bancos de dados
+*.db
+*.sqlite
+*.sqlite3
+
+# 📁 Arquivos do sistema
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# 🚀 Arquivos de deploy
+*.pid
+*.seed
+.pid.lock
+
+# 📝 Arquivos de backup
+*.bak
+*.backup
+*.old
+
+# 🔧 Arquivos de configuração local
+local_config.py
+config_local.py
+test_config.py
+node_modules

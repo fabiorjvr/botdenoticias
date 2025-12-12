@@ -1,0 +1,445 @@
+import feedparser
+import requests
+from datetime import datetime, timedelta
+from typing import List, Dict, Optional
+import logging
+from urllib.parse import quote
+
+logger = logging.getLogger(__name__)
+
+class RSSService:
+    """Serviço para buscar notícias via RSS Feeds de fontes brasileiras"""
+    
+    # URLs dos RSS Feeds (verificadas e funcionais)
+    RSS_FEEDS = {
+        'infomoney': {
+            'url': 'https://www.infomoney.com.br/feed/',
+            'name': 'InfoMoney',
+            'priority': 1
+        },
+        'infomoney_economia': {
+            'url': 'https://www.infomoney.com.br/economia/feed/',
+            'name': 'InfoMoney Economia',
+            'priority': 1
+        },
+        'moneytimes': {
+            'url': 'https://www.moneytimes.com.br/feed/',
+            'name': 'Money Times',
+            'priority': 1
+        },
+        'moneytimes_economia': {
+            'url': 'https://www.moneytimes.com.br/categoria/economia/feed/',
+            'name': 'Money Times Economia',
+            'priority': 1
+        },
+        'investing': {
+            'url': 'https://br.investing.com/rss/news.rss',
+            'name': 'Investing.com',
+            'priority': 1
+        },
+        'valor': {
+            'url': 'https://valor.globo.com/rss/home/',
+            'name': 'Valor Econômico',
+            'priority': 2
+        },
+        'estadao_economia': {
+            'url': 'https://economia.estadao.com.br/rss',
+            'name': 'Estadão Economia',
+            'priority': 2
+        }
+    }
+    
+    def __init__(self, timeout: int = 10):
+        self.timeout = timeout
+        self.session = requests.Session()
+        self.session.headers.update({
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+        })
+    
+    def fetch_feed(self, feed_url: str, source_name: str) -> List[Dict]:
+        """
+        Busca notícias de um feed RSS específico
+        
+        Args:
+            feed_url: URL do feed RSS
+            source_name: Nome da fonte
+            
+        Returns:
+            Lista de notícias parseadas
+        """
+        try:
+            logger.info(f"Buscando RSS feed: {source_name}")
+            
+            # Usa feedparser com timeout
+            response = self.session.get(feed_url, timeout=self.timeout)
+            response.raise_for_status()
+            
+            feed = feedparser.parse(response.content)
+            
+            if feed.bozo:
+                logger.warning(f"RSS feed com erros: {source_name} - {feed.bozo_exception}")
+            
+            articles = []
+            for entry in feed.entries[:15]:  # Limita a 15 por feed
+                try:
+                    article = self._parse_entry(entry, source_name)
+                    if article:
+                        articles.append(article)
+                except Exception as e:
+                    logger.error(f"Erro ao parsear entrada: {e}")
+                    continue
+            
+            logger.info(f"✓ {source_name}: {len(articles)} notícias encontradas")
+            return articles
+            
+        except requests.Timeout:
+            logger.error(f"Timeout ao buscar {source_name}")
+            return []
+        except requests.RequestException as e:
+            logger.error(f"Erro ao buscar {source_name}: {e}")
+            return []
+        except Exception as e:
+            logger.error(f"Erro inesperado com {source_name}: {e}")
+            return []
+    
+    def _parse_entry(self, entry, source_name: str) -> Optional[Dict]:
+        """Parse uma entrada do RSS feed"""
+        try:
+            # Extrai título
+            title = entry.get('title', '').strip()
+            if not title:
+                return None
+            
+            # Extrai link
+            link = entry.get('link', '').strip()
+            if not link:
+                return None
+            
+            # Extrai descrição/resumo
+            description = (
+                entry.get('summary', '') or 
+                entry.get('description', '') or 
+                entry.get('content', [{}])[0].get('value', '')
+            )
+            # Remove HTML tags
+            import re
+            description = re.sub(r'<[^>]+>', '', description).strip()
+            description = description[:300] + '...' if len(description) > 300 else description
+            
+            # Extrai data de publicação
+            pub_date = entry.get('published') or entry.get('updated')
+            published_at = None
+            if pub_date:
+                try:
+                    from dateutil import parser as date_parser
+                    published_at = date_parser.parse(pub_date).isoformat()
+                except:
+                    published_at = datetime.now().isoformat()
+            else:
+                published_at = datetime.now().isoformat()
+            
+            return {
+                'title': title,
+                'url': link,
+                'description': description,
+                'source': source_name,
+                'published_at': published_at,
+                'author': entry.get('author', 'N/A')
+            }
+            
+        except Exception as e:
+            logger.error(f"Erro ao parsear entrada: {e}")
+            return None
+    
+    def fetch_all_feeds(self, query: Optional[str] = None, max_age_hours: int = 24) -> List[Dict]:
+        """
+        Busca notícias de todos os feeds RSS configurados
+        
+        Args:
+            query: Termo de busca para filtrar notícias (opcional)
+            max_age_hours: Idade máxima das notícias em horas
+            
+        Returns:
+            Lista de todas as notícias encontradas
+        """
+        all_articles = []
+        
+        # Ordena feeds por prioridade
+        sorted_feeds = sorted(
+            self.RSS_FEEDS.items(),
+            key=lambda x: x[1]['priority']
+        )
+        
+        for feed_id, feed_info in sorted_feeds:
+            articles = self.fetch_feed(feed_info['url'], feed_info['name'])
+            all_articles.extend(articles)
+        
+        # Filtra por idade
+        cutoff_time = datetime.now() - timedelta(hours=max_age_hours)
+        filtered_articles = []
+        
+        for article in all_articles:
+            try:
+                from dateutil import parser as date_parser
+                pub_date = date_parser.parse(article['published_at'])
+                if pub_date >= cutoff_time:
+                    filtered_articles.append(article)
+            except:
+                # Se não conseguir parsear, inclui mesmo assim
+                filtered_articles.append(article)
+        
+        # Filtra por query se fornecida
+        if query:
+            query_lower = query.lower()
+            filtered_articles = [
+                article for article in filtered_articles
+                if query_lower in article['title'].lower() or 
+                   query_lower in article['description'].lower()
+            ]
+        
+        # Ordena por data (mais recentes primeiro)
+        filtered_articles.sort(
+            key=lambda x: x['published_at'],
+            reverse=True
+        )
+        
+        logger.info(f"Total de notícias RSS: {len(filtered_articles)}")
+        return filtered_articles
+    
+    def fetch_priority_sources(self, max_articles: int = 20) -> List[Dict]:
+        """
+        Busca apenas das fontes prioritárias (InfoMoney, Money Times, Investing)
+        
+        Args:
+            max_articles: Número máximo de artigos a retornar
+            
+        Returns:
+            Lista de notícias das fontes prioritárias
+        """
+        priority_feeds = {
+            k: v for k, v in self.RSS_FEEDS.items()
+            if v['priority'] == 1
+        }
+        
+        all_articles = []
+        for feed_id, feed_info in priority_feeds.items():
+            articles = self.fetch_feed(feed_info['url'], feed_info['name'])
+            all_articles.extend(articles)
+        
+        # Ordena por data e limita
+        all_articles.sort(key=lambda x: x['published_at'], reverse=True)
+        return all_articles[:max_articles]
+
+
+# ===== INTEGRAÇÃO COM news_service.py =====
+
+def integrate_rss_in_news_service():
+    """
+    Exemplo de como integrar no seu news_service.py
+    """
+    
+    from services.rss_service import RSSService
+    
+    async def fetch_news(query: str, max_results: int = 10) -> List[Dict]:
+        """
+        Busca notícias usando RSS primeiro, APIs como fallback
+        """
+        logger.info(f"🔍 Buscando notícias para: {query}")
+        
+        # PASSO 1: Tenta RSS primeiro (sempre funciona, grátis, sem rate limit)
+        try:
+            rss_service = RSSService()
+            rss_articles = rss_service.fetch_all_feeds(query=query, max_age_hours=48)
+            
+            if rss_articles:
+                logger.info(f"✅ RSS retornou {len(rss_articles)} notícias")
+                return rss_articles[:max_results]
+            else:
+                logger.warning("⚠️ RSS não retornou resultados, tentando APIs...")
+        except Exception as e:
+            logger.error(f"❌ Erro no RSS: {e}")
+        
+        # PASSO 2: Fallback para APIs (MediaStack, NewsAPI, etc)
+        try:
+            # Seu código atual de APIs aqui
+            api_articles = await fetch_from_apis(query, max_results)
+            if api_articles:
+                logger.info(f"✅ APIs retornaram {len(api_articles)} notícias")
+                return api_articles
+        except Exception as e:
+            logger.error(f"❌ Erro nas APIs: {e}")
+        
+        # PASSO 3: Se tudo falhar, retorna mensagem apropriada
+        logger.warning("⚠️ Nenhuma fonte retornou notícias")
+        return []
+
+
+# ===== TESTES =====
+
+if __name__ == "__main__":
+    # Configura logging
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    )
+    
+    # Teste 1: Buscar de todas as fontes
+    print("\n" + "="*60)
+    print("TESTE 1: Buscar de todas as fontes")
+    print("="*60)
+    
+    rss = RSSService()
+    articles = rss.fetch_all_feeds(max_age_hours=24)
+    
+    print(f"\n📰 Total de notícias encontradas: {len(articles)}")
+    print("\n🔝 5 mais recentes:")
+    for i, article in enumerate(articles[:5], 1):
+        print(f"\n{i}. [{article['source']}] {article['title']}")
+        print(f"   🔗 {article['url']}")
+        print(f"   📅 {article['published_at']}")
+    
+    # Teste 2: Buscar com query específica
+    print("\n" + "="*60)
+    print("TESTE 2: Buscar com query 'dólar'")
+    print("="*60)
+    
+    dolar_articles = rss.fetch_all_feeds(query="dólar", max_age_hours=48)
+    print(f"\n📰 Notícias sobre dólar: {len(dolar_articles)}")
+    for i, article in enumerate(dolar_articles[:3], 1):
+        print(f"\n{i}. [{article['source']}] {article['title']}")
+    
+    # Teste 3: Apenas fontes prioritárias
+    print("\n" + "="*60)
+    print("TESTE 3: Apenas fontes prioritárias")
+    print("="*60)
+    
+    priority_articles = rss.fetch_priority_sources(max_articles=10)
+    print(f"\n📰 Notícias prioritárias: {len(priority_articles)}")
+    for i, article in enumerate(priority_articles[:3], 1):
+        print(f"\n{i}. [{article['source']}] {article['title']}")
+
+
+
+        🎯 Código Python completo criado!
+Agora vou te dar um checklist de debug para resolver o problema "Não encontrei notícias relevantes":
+
+🐛 Debug Checklist - Por que não retorna notícias?
+1️⃣ Instalar dependências necessárias
+bashpip install feedparser python-dateutil requests
+2️⃣ Testar RSS isoladamente
+Crie um arquivo test_rss.py:
+pythonimport feedparser
+import requests
+
+# Teste simples
+url = 'https://www.infomoney.com.br/feed/'
+response = requests.get(url, timeout=10)
+print(f"Status: {response.status_code}")
+
+feed = feedparser.parse(response.content)
+print(f"Entries encontradas: {len(feed.entries)}")
+
+if feed.entries:
+    first = feed.entries[0]
+    print(f"\nPrimeira notícia:")
+    print(f"Título: {first.get('title')}")
+    print(f"Link: {first.get('link')}")
+else:
+    print("❌ Nenhuma entrada encontrada!")
+Execute: python test_rss.py
+
+3️⃣ Verificar logs detalhados
+Adicione logs antes de cada retorno no news_service.py:
+pythonasync def fetch_news(query: str, max_results: int = 10):
+    logger.info(f"🔍 INICIANDO busca para: '{query}'")
+    
+    # RSS
+    try:
+        rss_service = RSSService()
+        logger.info("📡 Iniciando busca RSS...")
+        
+        rss_articles = rss_service.fetch_all_feeds(query=query, max_age_hours=48)
+        
+        logger.info(f"📊 RSS retornou {len(rss_articles)} artigos")
+        
+        if rss_articles:
+            logger.info("✅ RETORNANDO artigos RSS")
+            for i, art in enumerate(rss_articles[:3]):
+                logger.info(f"  {i+1}. {art['title'][:50]}...")
+            return rss_articles[:max_results]
+        else:
+            logger.warning("⚠️ RSS vazio, tentando APIs...")
+    except Exception as e:
+        logger.error(f"❌ ERRO RSS: {type(e).__name__}: {e}")
+        import traceback
+        logger.error(traceback.format_exc())
+
+4️⃣ Verificar se query está muito restritiva
+Se você buscar por "bitcoin economia brasil", pode não encontrar. Teste com queries mais amplas:
+python# ❌ Muito específico
+articles = rss.fetch_all_feeds(query="taxa selic brasil dezembro 2024")
+
+# ✅ Mais genérico
+articles = rss.fetch_all_feeds(query="selic")
+articles = rss.fetch_all_feeds(query="dólar")
+articles = rss.fetch_all_feeds()  # Pega todas
+
+5️⃣ Adicionar fallback "sem filtro"
+Se a query não retornar nada, busque sem filtro:
+pythonrss_articles = rss_service.fetch_all_feeds(query=query, max_age_hours=48)
+
+if not rss_articles:
+    logger.warning("Nenhum resultado com query, buscando todas...")
+    rss_articles = rss_service.fetch_all_feeds(max_age_hours=48)
+
+6️⃣ Verificar timeout de rede
+Se o servidor do bot tem firewall/proxy:
+python# Aumentar timeout
+rss_service = RSSService(timeout=30)
+
+# Adicionar retry
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+session = requests.Session()
+retry = Retry(total=3, backoff_factor=1)
+adapter = HTTPAdapter(max_retries=retry)
+session.mount('http://', adapter)
+session.mount('https://', adapter)
+
+7️⃣ Verificar estrutura de retorno
+O bot espera este formato?
+python{
+    'title': str,
+    'url': str,
+    'description': str,
+    'source': str,
+    'published_at': str (ISO format)
+}
+Se seu bot espera outro formato, ajuste o _parse_entry().
+
+8️⃣ Teste o fluxo completo
+python# test_integration.py
+from services.rss_service import RSSService
+import logging
+
+logging.basicConfig(level=logging.DEBUG)
+
+rss = RSSService()
+
+# Teste 1: Sem query
+print("\n=== TESTE 1: Sem query ===")
+articles = rss.fetch_all_feeds()
+print(f"Resultado: {len(articles)} artigos")
+if articles:
+    print(f"Primeira: {articles[0]['title']}")
+
+# Teste 2: Com query genérica
+print("\n=== TESTE 2: Query 'economia' ===")
+articles = rss.fetch_all_feeds(query="economia")
+print(f"Resultado: {len(articles)} artigos")
+
+# Teste 3: Com query específica
+print("\n=== TESTE 3: Query 'dólar' ===")
+articles = rss.fetch_all_feeds(query="dólar")
+print(f"Resultado: {len(articles)} artigos")

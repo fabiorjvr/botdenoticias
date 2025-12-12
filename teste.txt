@@ -1,0 +1,298 @@
+# 🔧 Debug: Webhook não responde
+
+## 🚨 Problema Identificado
+O servidor está rodando (PID 18648) mas não está respondendo às requisições.
+
+## 📋 Checklist de Debug
+
+### 1️⃣ Verificar se o servidor está travado
+```bash
+# No Windows, mate o processo e reinicie
+taskkill /F /PID 18648
+
+# Reinicie o servidor
+python main.py
+```
+
+### 2️⃣ Verificar logs do servidor
+O servidor deve estar mostrando logs. Se não estiver, há um problema.
+
+**Logs esperados ao iniciar:**
+```
+INFO:     Started server process [18648]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000
+```
+
+**Logs esperados ao receber webhook:**
+```
+[TRACE-123] 📥 Webhook recebido
+[TRACE-123] 📱 Mensagem de: 5511999999999@c.us
+[TRACE-123] 💬 Conteúdo: atualiza ai
+```
+
+### 3️⃣ Testar endpoint raiz primeiro
+```bash
+# PowerShell (teste simples)
+Invoke-RestMethod -Uri "http://localhost:8000/" -Method GET
+
+# Ou curl
+curl http://localhost:8000/
+```
+
+**Resposta esperada:**
+```json
+{"status": "Bot is running", "version": "1.0.0"}
+```
+
+### 4️⃣ Verificar se há exceção não tratada
+
+Adicione este bloco no `main.py`:
+
+```python
+# No topo do arquivo main.py
+import sys
+import traceback
+
+# Antes de uvicorn.run()
+if __name__ == "__main__":
+    try:
+        uvicorn.run(
+            "main:app",
+            host="127.0.0.1",
+            port=8000,
+            log_level="info",
+            reload=True
+        )
+    except Exception as e:
+        print(f"❌ ERRO CRÍTICO: {e}")
+        traceback.print_exc()
+        sys.exit(1)
+```
+
+### 5️⃣ Verificar o endpoint /webhook
+
+Adicione logs detalhados no endpoint:
+
+```python
+@app.post("/webhook")
+async def webhook(request: Request):
+    print("="*60)
+    print("🔔 WEBHOOK TRIGGERED!")
+    print("="*60)
+    
+    try:
+        # Log do body raw
+        body = await request.body()
+        print(f"📦 Raw body: {body.decode('utf-8')}")
+        
+        # Parse JSON
+        data = await request.json()
+        print(f"📋 Parsed data: {data}")
+        
+        # Resto do código...
+        
+    except Exception as e:
+        print(f"❌ ERRO NO WEBHOOK: {e}")
+        traceback.print_exc()
+        raise
+
+    print("✅ Webhook processado com sucesso")
+    print("="*60)
+    return {"status": "received"}
+```
+
+### 6️⃣ Verificar se está em loop infinito
+
+Se o servidor travou, pode estar em loop. Verifique se há:
+- `while True` sem `await asyncio.sleep()`
+- Chamadas bloqueantes síncronas em funções async
+- Deadlock em aiohttp sessions
+
+### 7️⃣ Testar com timeout explícito
+
+```python
+# test_webhook_timeout.py
+import requests
+import json
+
+url = "http://localhost:8000/webhook"
+payload = {
+    "event": "onMessage",
+    "response": {
+        "body": "teste",
+        "from": "5511999999999@c.us"
+    }
+}
+
+try:
+    response = requests.post(
+        url, 
+        json=payload, 
+        timeout=5  # Timeout de 5 segundos
+    )
+    print(f"✅ Status: {response.status_code}")
+    print(f"📦 Response: {response.text}")
+except requests.Timeout:
+    print("⏱️ TIMEOUT: Servidor não respondeu em 5s")
+    print("🔍 Provável causa: Código travado em operação bloqueante")
+except Exception as e:
+    print(f"❌ Erro: {e}")
+```
+
+## 🎯 Possíveis Causas
+
+### Causa 1: Sessão aiohttp não fechada
+```python
+# ❌ ERRADO (trava o servidor)
+session = aiohttp.ClientSession()
+await session.get(url)
+# Esqueceu de fechar!
+
+# ✅ CORRETO
+async with aiohttp.ClientSession() as session:
+    await session.get(url)
+```
+
+### Causa 2: Chamada síncrona em função async
+```python
+# ❌ ERRADO (bloqueia o event loop)
+async def fetch_news():
+    response = requests.get(url)  # Bloqueante!
+    return response.json()
+
+# ✅ CORRETO
+async def fetch_news():
+    async with aiohttp.ClientSession() as session:
+        async with session.get(url) as response:
+            return await response.json()
+```
+
+### Causa 3: Loop infinito sem await
+```python
+# ❌ ERRADO (trava o servidor)
+while True:
+    process_something()  # Sem await!
+
+# ✅ CORRETO
+while True:
+    await process_something()
+    await asyncio.sleep(0.1)
+```
+
+### Causa 4: Exceção não capturada
+```python
+# ❌ ERRADO
+async def handler():
+    result = await risky_operation()  # Se falhar, trava
+    return result
+
+# ✅ CORRETO
+async def handler():
+    try:
+        result = await risky_operation()
+        return result
+    except Exception as e:
+        logger.error(f"Erro: {e}")
+        return {"error": str(e)}
+```
+
+## 🚀 Solução Rápida
+
+### Opção 1: Reiniciar do zero
+```bash
+# Mate TODOS os processos Python
+taskkill /F /IM python.exe
+
+# Reinicie o servidor com logs verbose
+python main.py
+```
+
+### Opção 2: Usar modo debug
+```python
+# main.py
+if __name__ == "__main__":
+    uvicorn.run(
+        "main:app",
+        host="127.0.0.1",
+        port=8000,
+        log_level="debug",  # ← Ativa logs detalhados
+        reload=True,
+        access_log=True     # ← Log de todas as requisições
+    )
+```
+
+### Opção 3: Adicionar middleware de timeout
+```python
+from fastapi import FastAPI, Request
+from starlette.middleware.base import BaseHTTPMiddleware
+import asyncio
+
+class TimeoutMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        try:
+            return await asyncio.wait_for(
+                call_next(request), 
+                timeout=30.0  # 30 segundos máximo
+            )
+        except asyncio.TimeoutError:
+            return JSONResponse(
+                status_code=504,
+                content={"error": "Request timeout"}
+            )
+
+app.add_middleware(TimeoutMiddleware)
+```
+
+## 📊 Teste de Sanidade
+
+Execute este teste mínimo:
+
+```python
+# test_minimal.py
+import requests
+
+# Teste 1: Endpoint raiz
+print("🧪 Teste 1: Endpoint raiz")
+try:
+    r = requests.get("http://localhost:8000/", timeout=5)
+    print(f"✅ Status: {r.status_code}")
+except Exception as e:
+    print(f"❌ Falhou: {e}")
+    exit(1)
+
+# Teste 2: Health check
+print("\n🧪 Teste 2: Health check")
+try:
+    r = requests.get("http://localhost:8000/health", timeout=5)
+    print(f"✅ Status: {r.status_code}")
+except Exception as e:
+    print(f"❌ Falhou: {e}")
+
+# Teste 3: Webhook simples
+print("\n🧪 Teste 3: Webhook")
+try:
+    r = requests.post(
+        "http://localhost:8000/webhook",
+        json={"event": "test"},
+        timeout=5
+    )
+    print(f"✅ Status: {r.status_code}")
+except Exception as e:
+    print(f"❌ Falhou: {e}")
+```
+
+## 🔍 Próximos Passos
+
+1. **Mate o processo** e reinicie
+2. **Execute test_minimal.py**
+3. **Verifique os logs** do servidor
+4. **Se travar de novo**, adicione `print()` em CADA função
+5. **Identifique onde trava** e me avise
+
+---
+
+## 💡 Dica Final
+
+Se o problema persistir, manda o código do seu `main.py` e `news_service.py` que eu analiso linha por linha!

@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+httpx
+python-dotenv
+loguru
+aiosqlite
+groq
+pydantic
+pytest
+pytest-asyncio

@@ -1,0 +1,21 @@
+{
+  "name": "news",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "start:wpp": "node wpp_server.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@babel/runtime": "^7.28.4",
+    "@wppconnect-team/wppconnect": "github:wppconnect-team/wppconnect",
+    "@wppconnect/server": "^2.8.6",
+    "axios": "^1.13.2",
+    "express": "^5.2.1"
+  }
+}
